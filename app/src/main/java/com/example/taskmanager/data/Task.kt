@@ -7,18 +7,40 @@ enum class TaskStatus {
 }
 
 data class Task(
-    val id: String,
-    val title: String,
-    val description: String,
+    val id: String = "",
+    val title: String = "",
+    val description: String = "",
     val status: TaskStatus = TaskStatus.NOT_STARTED,
     val assignedTo: List<String> = emptyList(),
     val deadline: LocalDate? = null,
-    val createdBy: String
-)
+    val createdBy: String = "",
+    val isUrgent: Boolean = false
+) {
+    fun toMap(): Map<String, Any?> {
+        return mapOf(
+            "id" to id,
+            "title" to title,
+            "description" to description,
+            "status" to status.name,
+            "assignedTo" to assignedTo,
+            "deadline" to deadline?.toEpochDay(),
+            "createdBy" to createdBy,
+            "isUrgent" to isUrgent
+        )
+    }
 
-// Mock Data for now
-val mockTasks = listOf(
-    Task("1", "עיצוב הלוגו מחדש", "נא לעצב שלוש סקיצות חדשות ללוגו של החברה", TaskStatus.IN_PROGRESS, listOf("יוסי", "דנה"), LocalDate.now().plusDays(2), "המנהל"),
-    Task("2", "קביעת פגישת צוות", "יש לתאם גוגל מיט לכל הצוות לשבוע הבא", TaskStatus.NOT_STARTED, listOf("רון"), LocalDate.now().plusDays(5), "המנהל"),
-    Task("3", "הזמנת ציוד", "להזמין מסכים ומקלדות לעמדות החדשות", TaskStatus.DONE, listOf("דנה"), LocalDate.now().minusDays(1), "המנהל")
-)
+    companion object {
+        fun fromMap(map: Map<String, Any>, documentId: String): Task {
+            return Task(
+                id = documentId, // נשתמש ב-ID של המסמך בפיירבייס
+                title = map["title"] as? String ?: "",
+                description = map["description"] as? String ?: "",
+                status = try { TaskStatus.valueOf(map["status"] as? String ?: "NOT_STARTED") } catch (e: Exception) { TaskStatus.NOT_STARTED },
+                assignedTo = (map["assignedTo"] as? List<*>)?.mapNotNull { it as? String } ?: emptyList(),
+                deadline = (map["deadline"] as? Number)?.toLong()?.let { LocalDate.ofEpochDay(it) },
+                createdBy = map["createdBy"] as? String ?: "",
+                isUrgent = map["isUrgent"] as? Boolean ?: false
+            )
+        }
+    }
+}
