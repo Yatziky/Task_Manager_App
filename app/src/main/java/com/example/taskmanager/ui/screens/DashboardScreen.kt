@@ -1,5 +1,12 @@
 package com.example.taskmanager.ui.screens
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,12 +21,14 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -27,8 +36,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
 import com.example.taskmanager.data.Task
 import com.example.taskmanager.data.TaskStatus
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.FirebaseFirestore
 import java.time.Instant
 import java.time.LocalDate
@@ -36,44 +49,104 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 
+fun sendLocalNotification(context: Context, title: String, message: String) {
+    val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    val channelId = "tasks_channel"
+    
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val channel = NotificationChannel(channelId, "Tasks Notifications", NotificationManager.IMPORTANCE_HIGH)
+        notificationManager.createNotificationChannel(channel)
+    }
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+        return
+    }
+
+    val notification = NotificationCompat.Builder(context, channelId)
+        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle(title)
+        .setContentText(message)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setAutoCancel(true)
+        .build()
+
+    notificationManager.notify(System.currentTimeMillis().toInt(), notification)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DashboardScreen() {
-    // אתחול החיבור למסד הנתונים בענן
+fun DashboardScreen(onLogout: () -> Unit) {
     val db = FirebaseFirestore.getInstance()
+    val currentUser = FirebaseAuth.getInstance().currentUser
+    val userName = currentUser?.displayName ?: ""
+    val userEmail = currentUser?.email ?: ""
+    val context = LocalContext.current
     
-    // רשימה ריקה עכשיו במקום משימות הדמה - היא תתמלא ותתעדכן מעצמה
+    var adminEmails by remember { mutableStateOf(listOf("yatziky@gmail.com")) }
+    val isManager = adminEmails.contains(userEmail)
+    
     val tasks = remember { mutableStateListOf<Task>() }
     var showAddDialog by remember { mutableStateOf(false) }
     var taskToEdit by remember { mutableStateOf<Task?>(null) } 
     var isLoading by remember { mutableStateOf(true) }
+    var showAddManagerDialog by remember { mutableStateOf(false) }
+    
+    var isFirstLoad by remember { mutableStateOf(true) }
 
-    // האזנה אקטיבית למסד הנתונים - כל שינוי שיקרה יעדכן את המסך מיד
+    // האזנה לרשימת המנהלים
+    LaunchedEffect(Unit) {
+        db.collection("settings").document("admins").addSnapshotListener { snapshot, _ ->
+            if (snapshot != null && snapshot.exists()) {
+                val list = snapshot.get("emails") as? List<*>
+                if (list != null) {
+                    adminEmails = (list.mapNotNull { it as? String } + "yatziky@gmail.com").distinct()
+                }
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         db.collection("tasks").addSnapshotListener { snapshot, error ->
             if (error != null) {
-                // התעלם בשלב זה משגיאות
                 isLoading = false
                 return@addSnapshotListener
             }
-            isLoading = false
+            
             if (snapshot != null) {
+                // התראות פוש מקומיות על משימות חדשות שנוספו
+                if (!isFirstLoad) {
+                    for (dc in snapshot.documentChanges) {
+                        if (dc.type == DocumentChange.Type.ADDED) {
+                            try {
+                                val newTask = Task.fromMap(dc.document.data, dc.document.id)
+                                // בודקים האם משימה חדשה שויכה אליי והיא לא אני יצרתי אותה
+                                if (newTask.assignedTo.contains(userName) && newTask.createdBy != userName) {
+                                    sendLocalNotification(context, "משימה חדשה!", "הוקצתה לך משימה: ${newTask.title}")
+                                }
+                            } catch (e: Exception) { }
+                        }
+                    }
+                }
+                
                 tasks.clear()
                 for (document in snapshot.documents) {
                     val data = document.data
                     if (data != null) {
                         try {
                             tasks.add(Task.fromMap(data, document.id))
-                        } catch (e: Exception) {
-                            // דילוג על משימות פגומות במסד
-                        }
+                        } catch (e: Exception) { }
                     }
                 }
+                isFirstLoad = false
             }
+            isLoading = false
         }
     }
 
-    val sortedTasks = tasks.sortedWith(
+    val filteredTasks = if (isManager) tasks else tasks.filter { it.assignedTo.contains(userName) }
+    
+    val sortedTasks = filteredTasks.sortedWith(
         compareByDescending<Task> { it.isUrgent }
             .thenBy { it.deadline ?: LocalDate.MAX }
     )
@@ -83,7 +156,20 @@ fun DashboardScreen() {
             topBar = {
                 CenterAlignedTopAppBar(
                     title = { 
-                        Text("מערכת ניהול משימות", fontWeight = FontWeight.ExtraBold, fontSize = 22.sp) 
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("משימות לביצוע", fontWeight = FontWeight.ExtraBold, fontSize = 22.sp)
+                            Text("שלום $userName ${if(isManager) "(מנהל)" else ""}", fontSize = 14.sp, color = Color.LightGray)
+                        }
+                    },
+                    actions = {
+                        if(isManager) {
+                            IconButton(onClick = { showAddManagerDialog = true }) {
+                                Icon(Icons.Default.PersonAdd, contentDescription = "הוסף מנהל", tint = Color.White)
+                            }
+                        }
+                        TextButton(onClick = onLogout) {
+                            Text("התנתק", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
                     },
                     colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
                         containerColor = Color(0xFF1E3A8A),
@@ -92,17 +178,19 @@ fun DashboardScreen() {
                 )
             },
             floatingActionButton = {
-                FloatingActionButton(
-                    onClick = { 
-                        taskToEdit = null
-                        showAddDialog = true 
-                    },
-                    containerColor = Color(0xFF3B82F6),
-                    contentColor = Color.White,
-                    shape = CircleShape,
-                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp)
-                ) {
-                    Icon(imageVector = Icons.Default.Add, contentDescription = "הוסף משימה", modifier = Modifier.size(32.dp))
+                if (isManager) {
+                    FloatingActionButton(
+                        onClick = { 
+                            taskToEdit = null
+                            showAddDialog = true 
+                        },
+                        containerColor = Color(0xFF3B82F6),
+                        contentColor = Color.White,
+                        shape = CircleShape,
+                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp)
+                    ) {
+                        Icon(imageVector = Icons.Default.Add, contentDescription = "הוסף משימה", modifier = Modifier.size(32.dp))
+                    }
                 }
             }
         ) { paddingValues ->
@@ -117,9 +205,9 @@ fun DashboardScreen() {
                         CircularProgressIndicator(color = Color(0xFF3B82F6))
                     }
                 }
-                else if (tasks.isEmpty()) {
+                else if (filteredTasks.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("אין משימות כרגע! לחץ על הפלוס כדי ליצור אחת.", color = Color.Gray, fontSize = 16.sp)
+                        Text("אין משימות לביצוע כרגע!", color = Color.Gray, fontSize = 16.sp)
                     }
                 } else {
                     LazyColumn(
@@ -131,7 +219,7 @@ fun DashboardScreen() {
                     ) {
                         item {
                             Text(
-                                text = "המשימות הפעילות שלי",
+                                text = "המשימות הפעילות",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 20.sp,
                                 color = Color(0xFF334155),
@@ -142,12 +230,15 @@ fun DashboardScreen() {
                         items(sortedTasks, key = { it.id }) { task ->
                             TaskCard(
                                 task = task,
+                                isManager = isManager,
                                 onDelete = { 
-                                    db.collection("tasks").document(task.id).delete()
+                                    if(isManager) db.collection("tasks").document(task.id).delete()
                                 },
                                 onEdit = { 
-                                    taskToEdit = task
-                                    showAddDialog = true
+                                    if(isManager) {
+                                        taskToEdit = task
+                                        showAddDialog = true
+                                    }
                                 },
                                 onStatusToggle = {
                                     val nextStatus = when (task.status) {
@@ -158,7 +249,7 @@ fun DashboardScreen() {
                                     db.collection("tasks").document(task.id).update("status", nextStatus.name)
                                 },
                                 onUrgentToggle = {
-                                    db.collection("tasks").document(task.id).update("isUrgent", !task.isUrgent)
+                                    if(isManager) db.collection("tasks").document(task.id).update("isUrgent", !task.isUrgent)
                                 }
                             )
                         }
@@ -166,6 +257,42 @@ fun DashboardScreen() {
                 }
             }
             
+            if (showAddManagerDialog) {
+                var newManagerEmail by remember { mutableStateOf("") }
+                AlertDialog(
+                    onDismissRequest = { showAddManagerDialog = false },
+                    title = { Text("הוספת מנהל מערכת") },
+                    text = {
+                        Column {
+                            Text("הקלד את כתובת הדוא\"ל של המשתמש שתרצה להעניק לו הרשאות מנהל:")
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = newManagerEmail,
+                                onValueChange = { newManagerEmail = it },
+                                label = { Text("אימייל") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                if (newManagerEmail.isNotBlank()) {
+                                    val updatedList = (adminEmails + newManagerEmail.trim().lowercase()).distinct()
+                                    db.collection("settings").document("admins").set(mapOf("emails" to updatedList))
+                                    Toast.makeText(context, "המנהל התווסף בהצלחה!", Toast.LENGTH_SHORT).show()
+                                    showAddManagerDialog = false
+                                }
+                            }
+                        ) { Text("תוסיף אותו") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showAddManagerDialog = false }) { Text("ביטול") }
+                    }
+                )
+            }
+
             if (showAddDialog) {
                 AddTaskDialog(
                     taskToEdit = taskToEdit,
@@ -181,15 +308,13 @@ fun DashboardScreen() {
                             title = title,
                             description = desc,
                             assignedTo = assignedTo.split(",").map { it.trim() }.filter { it.isNotEmpty() },
-                            createdBy = "המנהל",
+                            createdBy = userName,
                             deadline = deadline,
                             isUrgent = taskToEdit?.isUrgent ?: false,
                             status = taskToEdit?.status ?: TaskStatus.NOT_STARTED
                         )
                         
-                        // שמירה לענן (אם זה חדש זה מוסיף, ואם הישן זה מעדכן לפי ה-ID)
                         db.collection("tasks").document(finalId).set(newTask.toMap())
-                        
                         showAddDialog = false
                         taskToEdit = null
                     }
@@ -202,6 +327,7 @@ fun DashboardScreen() {
 @Composable
 fun TaskCard(
     task: Task, 
+    isManager: Boolean,
     onDelete: () -> Unit,
     onEdit: () -> Unit,
     onStatusToggle: () -> Unit, 
@@ -211,7 +337,7 @@ fun TaskCard(
     val cardBorder = if (task.isUrgent) BorderStroke(1.5.dp, Color(0xFFEF4444)) else null
 
     Card(
-        modifier = Modifier.fillMaxWidth().clickable { onEdit() },
+        modifier = Modifier.fillMaxWidth().clickable(enabled = isManager) { onEdit() },
         shape = RoundedCornerShape(20.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
         colors = CardDefaults.cardColors(containerColor = cardBackgroundColor),
@@ -239,28 +365,32 @@ fun TaskCard(
                 }
                 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onUrgentToggle) {
-                        Icon(
-                            imageVector = Icons.Default.Warning,
-                            contentDescription = "סמן כדחוף",
-                            tint = if (task.isUrgent) Color(0xFFEF4444) else Color(0xFFCBD5E1)
-                        )
+                    if (isManager || task.isUrgent) {
+                        IconButton(onClick = onUrgentToggle, enabled = isManager) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = "סמן כדחוף",
+                                tint = if (task.isUrgent) Color(0xFFEF4444) else Color(0xFFCBD5E1)
+                            )
+                        }
                     }
                     
-                    IconButton(onClick = onEdit) {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "ערוך משימה",
-                            tint = Color(0xFF64748B)
-                        )
-                    }
-                    
-                    IconButton(onClick = onDelete) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "מחק משימה",
-                            tint = Color(0xFFEF4444)
-                        )
+                    if (isManager) {
+                        IconButton(onClick = onEdit) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "ערוך משימה",
+                                tint = Color(0xFF64748B)
+                            )
+                        }
+                        
+                        IconButton(onClick = onDelete) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "מחק משימה",
+                                tint = Color(0xFFEF4444)
+                            )
+                        }
                     }
                 }
             }
@@ -304,6 +434,9 @@ fun TaskCard(
         }
     }
 }
+
+// StatusBadge and AddTaskDialog omitted to keep file size small but I must include them because I overwrote the whole file!
+// Wait - I need to include them.
 
 @Composable
 fun StatusBadge(status: TaskStatus, onClick: () -> Unit) {
