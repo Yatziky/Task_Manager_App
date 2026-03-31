@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -41,6 +42,7 @@ import androidx.core.app.NotificationCompat
 import com.example.taskmanager.data.Task
 import com.example.taskmanager.data.TaskStatus
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.FirebaseFirestore
 import java.time.Instant
@@ -48,6 +50,8 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+
+data class Employee(val uid: String, val name: String, val email: String)
 
 fun sendLocalNotification(context: Context, title: String, message: String) {
     val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -78,9 +82,9 @@ fun sendLocalNotification(context: Context, title: String, message: String) {
 @Composable
 fun DashboardScreen(onLogout: () -> Unit) {
     val db = FirebaseFirestore.getInstance()
-    val currentUser = FirebaseAuth.getInstance().currentUser
-    val userName = currentUser?.displayName ?: ""
-    val userEmail = currentUser?.email ?: ""
+    val auth = FirebaseAuth.getInstance()
+    var currentUserName by remember { mutableStateOf(auth.currentUser?.displayName ?: "") }
+    val userEmail = auth.currentUser?.email ?: ""
     val context = LocalContext.current
     
     var adminEmails by remember { mutableStateOf(listOf("yatziky@gmail.com")) }
@@ -91,10 +95,36 @@ fun DashboardScreen(onLogout: () -> Unit) {
     var taskToEdit by remember { mutableStateOf<Task?>(null) } 
     var isLoading by remember { mutableStateOf(true) }
     var showAddManagerDialog by remember { mutableStateOf(false) }
-    
+    var showManageEmployeesDialog by remember { mutableStateOf(false) }
+    var showProfileDialog by remember { mutableStateOf(false) }
     var isFirstLoad by remember { mutableStateOf(true) }
 
-    // האזנה לרשימת המנהלים
+    // וידוא שהמשתמש עדיין מאושר (Active Ban Listener) וגם יצירת פרופיל רטרואקטיבי אם אין לו
+    LaunchedEffect(Unit) {
+        val uid = auth.currentUser?.uid
+        if (uid != null) {
+            db.collection("users").document(uid).addSnapshotListener { snap, _ ->
+                if (snap != null) {
+                    if (snap.exists() && snap.getBoolean("isApproved") == false) {
+                        Toast.makeText(context, "הגישה נחסמה. המנהל הסיר אותך מהמערכת.", Toast.LENGTH_LONG).show()
+                        auth.signOut()
+                        onLogout()
+                    } else if (!snap.exists() && auth.currentUser != null) {
+                        // יצירת יוזר רטרואקטיבית לעובדים שנרשמו לפני העדכון הזה
+                        db.collection("users").document(uid).set(mapOf(
+                            "uid" to uid,
+                            "email" to (auth.currentUser?.email ?: ""),
+                            "name" to currentUserName,
+                            "isApproved" to true,
+                            "createdAt" to System.currentTimeMillis()
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    // האזנה למנהלים
     LaunchedEffect(Unit) {
         db.collection("settings").document("admins").addSnapshotListener { snapshot, _ ->
             if (snapshot != null && snapshot.exists()) {
@@ -106,22 +136,20 @@ fun DashboardScreen(onLogout: () -> Unit) {
         }
     }
 
+    // האזנה למשימות בענן
     LaunchedEffect(Unit) {
         db.collection("tasks").addSnapshotListener { snapshot, error ->
             if (error != null) {
                 isLoading = false
                 return@addSnapshotListener
             }
-            
             if (snapshot != null) {
-                // התראות פוש מקומיות על משימות חדשות שנוספו
                 if (!isFirstLoad) {
                     for (dc in snapshot.documentChanges) {
                         if (dc.type == DocumentChange.Type.ADDED) {
                             try {
                                 val newTask = Task.fromMap(dc.document.data, dc.document.id)
-                                // בודקים האם משימה חדשה שויכה אליי והיא לא אני יצרתי אותה
-                                if (newTask.assignedTo.contains(userName) && newTask.createdBy != userName) {
+                                if (newTask.assignedTo.contains(currentUserName) && newTask.createdBy != currentUserName) {
                                     sendLocalNotification(context, "משימה חדשה!", "הוקצתה לך משימה: ${newTask.title}")
                                 }
                             } catch (e: Exception) { }
@@ -144,12 +172,20 @@ fun DashboardScreen(onLogout: () -> Unit) {
         }
     }
 
-    val filteredTasks = if (isManager) tasks else tasks.filter { it.assignedTo.contains(userName) }
+    // סינון המשימות למשתמש הנוכחי
+    val filteredTasks = if (isManager) tasks else tasks.filter { it.assignedTo.contains(currentUserName) || it.createdBy == currentUserName }
     
-    val sortedTasks = filteredTasks.sortedWith(
-        compareByDescending<Task> { it.isUrgent }
-            .thenBy { it.deadline ?: LocalDate.MAX }
-    )
+    // קטגוריות
+    val allCategories = listOf("הכל") + filteredTasks.map { it.category.ifBlank { "כללי" } }.distinct().sorted()
+    var selectedCategory by remember { mutableStateOf("הכל") }
+    
+    // סינון לפי קטגוריה ומיון סופי
+    val currentSelectedCategory = if (allCategories.contains(selectedCategory)) selectedCategory else "הכל"
+    val finalTasks = filteredTasks.filter { currentSelectedCategory == "הכל" || it.category == currentSelectedCategory }
+        .sortedWith(
+            compareByDescending<Task> { it.isUrgent }
+                .thenBy { it.deadline ?: LocalDate.MAX }
+        )
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Scaffold(
@@ -158,17 +194,22 @@ fun DashboardScreen(onLogout: () -> Unit) {
                     title = { 
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("משימות לביצוע", fontWeight = FontWeight.ExtraBold, fontSize = 22.sp)
-                            Text("שלום $userName ${if(isManager) "(מנהל)" else ""}", fontSize = 14.sp, color = Color.LightGray)
+                            Text("שלום $currentUserName ${if(isManager) "(מנהל)" else ""}", fontSize = 14.sp, color = Color.LightGray)
+                        }
+                    },
+                    navigationIcon = {
+                        TextButton(onClick = onLogout) {
+                            Text("התנתק", color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     },
                     actions = {
                         if(isManager) {
-                            IconButton(onClick = { showAddManagerDialog = true }) {
-                                Icon(Icons.Default.PersonAdd, contentDescription = "הוסף מנהל", tint = Color.White)
+                            IconButton(onClick = { showManageEmployeesDialog = true }) {
+                                Icon(Icons.Default.PersonAdd, contentDescription = "ניהול עובדים", tint = Color.White)
                             }
                         }
-                        TextButton(onClick = onLogout) {
-                            Text("התנתק", color = Color.White, fontWeight = FontWeight.Bold)
+                        IconButton(onClick = { showProfileDialog = true }) {
+                            Icon(Icons.Default.Settings, contentDescription = "פרופיל", tint = Color.White)
                         }
                     },
                     colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
@@ -178,36 +219,72 @@ fun DashboardScreen(onLogout: () -> Unit) {
                 )
             },
             floatingActionButton = {
-                if (isManager) {
-                    FloatingActionButton(
-                        onClick = { 
-                            taskToEdit = null
-                            showAddDialog = true 
-                        },
-                        containerColor = Color(0xFF3B82F6),
-                        contentColor = Color.White,
-                        shape = CircleShape,
-                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp)
-                    ) {
-                        Icon(imageVector = Icons.Default.Add, contentDescription = "הוסף משימה", modifier = Modifier.size(32.dp))
-                    }
+                FloatingActionButton(
+                    onClick = { 
+                        taskToEdit = null
+                        showAddDialog = true 
+                    },
+                    containerColor = Color(0xFF3B82F6),
+                    contentColor = Color.White,
+                    shape = CircleShape,
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.Add, contentDescription = "הוסף משימה", modifier = Modifier.size(32.dp))
                 }
             }
         ) { paddingValues ->
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color(0xFFF8FAFC))
                     .padding(paddingValues)
             ) {
+                // שורת טאבים (קטגוריות) - עיצוב חדש שפורס על המסך
+                if (allCategories.size > 1) {
+                    if (allCategories.size <= 4) {
+                        TabRow(
+                            selectedTabIndex = allCategories.indexOf(currentSelectedCategory).coerceAtLeast(0),
+                            containerColor = Color.White,
+                            contentColor = Color(0xFF3B82F6),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            allCategories.forEach { cat ->
+                                val isSelected = currentSelectedCategory == cat
+                                Tab(
+                                    selected = isSelected,
+                                    onClick = { selectedCategory = cat },
+                                    text = { Text(cat, fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold) }
+                                )
+                            }
+                        }
+                    } else {
+                        ScrollableTabRow(
+                            selectedTabIndex = allCategories.indexOf(currentSelectedCategory).coerceAtLeast(0),
+                            containerColor = Color.White,
+                            contentColor = Color(0xFF3B82F6),
+                            edgePadding = 0.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            allCategories.forEach { cat ->
+                                val isSelected = currentSelectedCategory == cat
+                                Tab(
+                                    selected = isSelected,
+                                    onClick = { selectedCategory = cat },
+                                    text = { Text(cat, fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold) }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (isLoading) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = Color(0xFF3B82F6))
                     }
                 }
-                else if (filteredTasks.isEmpty()) {
+                else if (finalTasks.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("אין משימות לביצוע כרגע!", color = Color.Gray, fontSize = 16.sp)
+                        Text("אין משימות בקטגוריה זו!", color = Color.Gray, fontSize = 16.sp)
                     }
                 } else {
                     LazyColumn(
@@ -215,27 +292,20 @@ fun DashboardScreen(onLogout: () -> Unit) {
                             .fillMaxSize()
                             .padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(top = 16.dp, bottom = 80.dp)
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 80.dp)
                     ) {
-                        item {
-                            Text(
-                                text = "המשימות הפעילות",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 20.sp,
-                                color = Color(0xFF334155),
-                                modifier = Modifier.padding(bottom = 8.dp)
-                            )
-                        }
-                        
-                        items(sortedTasks, key = { it.id }) { task ->
+                        items(finalTasks, key = { it.id }) { task ->
+                            // מנהל יכול הכל, משתמש רגיל יכול רק במשימות שהוא יצר אישית
+                            val canConfigure = isManager || task.createdBy == currentUserName
+                            
                             TaskCard(
                                 task = task,
-                                isManager = isManager,
+                                canConfigure = canConfigure,
                                 onDelete = { 
-                                    if(isManager) db.collection("tasks").document(task.id).delete()
+                                    if(canConfigure) db.collection("tasks").document(task.id).delete()
                                 },
                                 onEdit = { 
-                                    if(isManager) {
+                                    if(canConfigure) {
                                         taskToEdit = task
                                         showAddDialog = true
                                     }
@@ -249,27 +319,29 @@ fun DashboardScreen(onLogout: () -> Unit) {
                                     db.collection("tasks").document(task.id).update("status", nextStatus.name)
                                 },
                                 onUrgentToggle = {
-                                    if(isManager) db.collection("tasks").document(task.id).update("isUrgent", !task.isUrgent)
+                                    if(canConfigure) db.collection("tasks").document(task.id).update("isUrgent", !task.isUrgent)
                                 }
                             )
                         }
                     }
                 }
-            }
-            
-            if (showAddManagerDialog) {
-                var newManagerEmail by remember { mutableStateOf("") }
+            } // End Box wrapping Content Tasks
+
+            // דיאלוג לשינוי שם הפרופיל (כולל עדכון במשימות קיימות)
+            if (showProfileDialog) {
+                var newName by remember { mutableStateOf(currentUserName) }
+                var isUpdating by remember { mutableStateOf(false) }
                 AlertDialog(
-                    onDismissRequest = { showAddManagerDialog = false },
-                    title = { Text("הוספת מנהל מערכת") },
+                    onDismissRequest = { if(!isUpdating) showProfileDialog = false },
+                    title = { Text("שינוי שם פרופיל", fontWeight = FontWeight.Bold) },
                     text = {
                         Column {
-                            Text("הקלד את כתובת הדוא\"ל של המשתמש שתרצה להעניק לו הרשאות מנהל:")
+                            Text("איך תרצה שיקראו לך במערכת? (לשם זה ישויכו משימות חדשות):")
                             Spacer(modifier = Modifier.height(8.dp))
                             OutlinedTextField(
-                                value = newManagerEmail,
-                                onValueChange = { newManagerEmail = it },
-                                label = { Text("אימייל") },
+                                value = newName,
+                                onValueChange = { newName = it },
+                                label = { Text("שם תצוגה") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -277,18 +349,138 @@ fun DashboardScreen(onLogout: () -> Unit) {
                     },
                     confirmButton = {
                         TextButton(
+                            enabled = !isUpdating,
                             onClick = {
-                                if (newManagerEmail.isNotBlank()) {
-                                    val updatedList = (adminEmails + newManagerEmail.trim().lowercase()).distinct()
-                                    db.collection("settings").document("admins").set(mapOf("emails" to updatedList))
-                                    Toast.makeText(context, "המנהל התווסף בהצלחה!", Toast.LENGTH_SHORT).show()
-                                    showAddManagerDialog = false
+                                if (newName.isNotBlank() && newName != currentUserName) {
+                                    isUpdating = true
+                                    val updatedName = newName.trim()
+                                    val oldName = currentUserName
+                                    
+                                    auth.currentUser?.updateProfile(
+                                        UserProfileChangeRequest.Builder().setDisplayName(updatedName).build()
+                                    )?.addOnSuccessListener {
+                                        // עכשיו נעדכן את כל המשימות שבהן שמו הקודם הופיע (גם באלה ששויכו לו וגם בשל היוצר)
+                                        db.collection("tasks").get().addOnSuccessListener { snaps ->
+                                            db.runBatch { batch ->
+                                                for (doc in snaps.documents) {
+                                                    var needsUpdate = false
+                                                    val assignedTo = doc.get("assignedTo") as? List<*> ?: emptyList<Any>()
+                                                    val stringAssignedTo = assignedTo.mapNotNull { it as? String }
+                                                    val createdBy = doc.getString("createdBy") ?: ""
+                                                    
+                                                    var newAssignedTo = stringAssignedTo
+                                                    if (stringAssignedTo.contains(oldName)) {
+                                                        newAssignedTo = stringAssignedTo.map { if (it == oldName) updatedName else it }
+                                                        needsUpdate = true
+                                                    }
+                                                    
+                                                    var newCreatedBy = createdBy
+                                                    if (createdBy == oldName) {
+                                                        newCreatedBy = updatedName
+                                                        needsUpdate = true
+                                                    }
+                                                    
+                                                    if (needsUpdate) {
+                                                        batch.update(doc.reference, "assignedTo", newAssignedTo)
+                                                        batch.update(doc.reference, "createdBy", newCreatedBy)
+                                                    }
+                                                }
+                                            }.addOnCompleteListener {
+                                                currentUserName = updatedName
+                                                isUpdating = false
+                                                showProfileDialog = false
+                                                Toast.makeText(context, "השם עודכן בהצלחה בכל המערכת!", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }?.addOnFailureListener {
+                                        isUpdating = false
+                                        Toast.makeText(context, "שגיאה באבטחה - אנא התנתק והתחבר כדי לשנות שם", Toast.LENGTH_LONG).show()
+                                    }
+                                } else {
+                                    showProfileDialog = false
                                 }
                             }
-                        ) { Text("תוסיף אותו") }
+                        ) { Text(if(isUpdating) "מעדכן..." else "שמור") }
                     },
                     dismissButton = {
-                        TextButton(onClick = { showAddManagerDialog = false }) { Text("ביטול") }
+                        TextButton(onClick = { if(!isUpdating) showProfileDialog = false }) { Text("ביטול") }
+                    }
+                )
+            }
+
+            if (showManageEmployeesDialog) {
+                var employeesList by remember { mutableStateOf<List<Employee>>(emptyList()) }
+                
+                LaunchedEffect(Unit) {
+                    db.collection("users").whereEqualTo("isApproved", true).addSnapshotListener { snaps, _ ->
+                        if (snaps != null) {
+                            employeesList = snaps.documents.map {
+                                Employee(it.id, it.getString("name") ?: "(ללא שם)", it.getString("email") ?: "")
+                            }
+                        }
+                    }
+                }
+
+                AlertDialog(
+                    onDismissRequest = { showManageEmployeesDialog = false },
+                    title = { Text("ניהול עובדים באפליקציה", fontWeight = FontWeight.Bold) },
+                    text = {
+                        Column(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+                            Text("רשימת כל העובדים המורשים להשתמש במערכת כרגע:", fontSize = 14.sp, color = Color.Gray)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            
+                            LazyColumn {
+                                items(employeesList, key = { it.uid }) { emp ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(emp.name, fontWeight = FontWeight.Bold)
+                                            Text(emp.email, fontSize = 12.sp, color = Color.Gray)
+                                        }
+                                        // מחיקת עובד (מונעת גם מעצמו אם הוא מנסה למחוק את עצמו בטעות)
+                                        if (emp.uid != auth.currentUser?.uid) {
+                                            IconButton(
+                                                onClick = {
+                                                    db.collection("users").document(emp.uid).update("isApproved", false)
+                                                    Toast.makeText(context, "העובד נחסם בהצלחה!", Toast.LENGTH_SHORT).show()
+                                                }
+                                            ) {
+                                                Icon(Icons.Default.Delete, contentDescription = "חסימת עובד", tint = Color.Red)
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider(color = Color(0xFFF1F5F9))
+                                }
+                            }
+                            
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text("הוספת מנהלי מערכת:", fontWeight = FontWeight.Bold)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            var newManagerEmail by remember { mutableStateOf("") }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = newManagerEmail,
+                                    onValueChange = { newManagerEmail = it },
+                                    label = { Text("אימייל מנהל") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f).height(60.dp)
+                                )
+                                IconButton(onClick = {
+                                    if(newManagerEmail.isNotBlank()) {
+                                        val updatedList = (adminEmails + newManagerEmail.trim().lowercase()).distinct()
+                                        db.collection("settings").document("admins").set(mapOf("emails" to updatedList))
+                                        newManagerEmail = ""
+                                        Toast.makeText(context, "הרשאת מנהל ניתנה!", Toast.LENGTH_SHORT).show()
+                                    }
+                                }) { Icon(Icons.Default.Add, contentDescription = "הוסף", tint = Color(0xFF3B82F6)) }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showManageEmployeesDialog = false }) { Text("סגור חלונית") }
                     }
                 )
             }
@@ -296,19 +488,22 @@ fun DashboardScreen(onLogout: () -> Unit) {
             if (showAddDialog) {
                 AddTaskDialog(
                     taskToEdit = taskToEdit,
+                    isManager = isManager,
+                    currentUserName = currentUserName,
                     onDismiss = { 
                         showAddDialog = false
                         taskToEdit = null
                     },
-                    onSave = { title, desc, assignedTo, deadline ->
+                    onSave = { title, desc, assignedTo, category, deadline ->
                         val finalId = taskToEdit?.id ?: UUID.randomUUID().toString()
                         
                         val newTask = Task(
                             id = finalId,
                             title = title,
                             description = desc,
-                            assignedTo = assignedTo.split(",").map { it.trim() }.filter { it.isNotEmpty() },
-                            createdBy = userName,
+                            assignedTo = assignedTo,
+                            category = category.ifBlank { "עבודה" },
+                            createdBy = currentUserName,
                             deadline = deadline,
                             isUrgent = taskToEdit?.isUrgent ?: false,
                             status = taskToEdit?.status ?: TaskStatus.NOT_STARTED
@@ -327,7 +522,7 @@ fun DashboardScreen(onLogout: () -> Unit) {
 @Composable
 fun TaskCard(
     task: Task, 
-    isManager: Boolean,
+    canConfigure: Boolean,
     onDelete: () -> Unit,
     onEdit: () -> Unit,
     onStatusToggle: () -> Unit, 
@@ -337,7 +532,7 @@ fun TaskCard(
     val cardBorder = if (task.isUrgent) BorderStroke(1.5.dp, Color(0xFFEF4444)) else null
 
     Card(
-        modifier = Modifier.fillMaxWidth().clickable(enabled = isManager) { onEdit() },
+        modifier = Modifier.fillMaxWidth().clickable(enabled = canConfigure) { onEdit() },
         shape = RoundedCornerShape(20.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
         colors = CardDefaults.cardColors(containerColor = cardBackgroundColor),
@@ -365,8 +560,8 @@ fun TaskCard(
                 }
                 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isManager || task.isUrgent) {
-                        IconButton(onClick = onUrgentToggle, enabled = isManager) {
+                    if (canConfigure || task.isUrgent) {
+                        IconButton(onClick = onUrgentToggle, enabled = canConfigure) {
                             Icon(
                                 imageVector = Icons.Default.Warning,
                                 contentDescription = "סמן כדחוף",
@@ -375,7 +570,7 @@ fun TaskCard(
                         }
                     }
                     
-                    if (isManager) {
+                    if (canConfigure) {
                         IconButton(onClick = onEdit) {
                             Icon(
                                 imageVector = Icons.Default.Edit,
@@ -397,13 +592,21 @@ fun TaskCard(
             
             Spacer(modifier = Modifier.height(12.dp))
             HorizontalDivider(color = Color(0xFFE2E8F0), thickness = 1.dp)
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+            
+            // תגית קטגוריה וטעימות
+            Box(modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(Color(0xFFF1F5F9)).padding(horizontal = 8.dp, vertical = 4.dp)) {
+                 Text(text = "קטגוריה: ${task.category}", fontSize = 11.sp, color = Color.DarkGray, fontWeight = FontWeight.Bold)
+            }
+            
+            Spacer(modifier = Modifier.height(8.dp))
             
             Text(
                 text = task.description,
-                fontSize = 15.sp,
-                color = Color(0xFF64748B),
-                lineHeight = 22.sp
+                fontSize = 17.sp,
+                color = Color(0xFF1E293B),
+                lineHeight = 26.sp,
+                fontWeight = FontWeight.Medium
             )
             
             Spacer(modifier = Modifier.height(16.dp))
@@ -418,7 +621,8 @@ fun TaskCard(
                     text = "עובדים: $assignedText",
                     fontSize = 13.sp,
                     color = Color(0xFF3B82F6),
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
                 )
                 
                 task.deadline?.let {
@@ -434,9 +638,6 @@ fun TaskCard(
         }
     }
 }
-
-// StatusBadge and AddTaskDialog omitted to keep file size small but I must include them because I overwrote the whole file!
-// Wait - I need to include them.
 
 @Composable
 fun StatusBadge(status: TaskStatus, onClick: () -> Unit) {
@@ -466,12 +667,16 @@ fun StatusBadge(status: TaskStatus, onClick: () -> Unit) {
 @Composable
 fun AddTaskDialog(
     taskToEdit: Task? = null,
+    isManager: Boolean,
+    currentUserName: String,
     onDismiss: () -> Unit, 
-    onSave: (title: String, desc: String, assignedTo: String, deadline: LocalDate?) -> Unit
+    onSave: (title: String, desc: String, assignedTo: List<String>, category: String, deadline: LocalDate?) -> Unit
 ) {
     var title by remember { mutableStateOf(taskToEdit?.title ?: "") }
     var description by remember { mutableStateOf(taskToEdit?.description ?: "") }
-    var assignedTo by remember { mutableStateOf(taskToEdit?.assignedTo?.joinToString(", ") ?: "") }
+    var assignedToText by remember { mutableStateOf(taskToEdit?.assignedTo?.joinToString(", ") ?: if(!isManager) currentUserName else "") }
+    // שינוי בחירת הקטגוריה המוגדרת מראש לאפס
+    var category by remember { mutableStateOf(taskToEdit?.category?.let { if(it=="כללי") "" else it } ?: "") }
     var selectedDate by remember { mutableStateOf<LocalDate?>(taskToEdit?.deadline) }
     var showDatePicker by remember { mutableStateOf(false) }
 
@@ -515,101 +720,129 @@ fun AddTaskDialog(
                 .fillMaxWidth()
                 .padding(8.dp)
         ) {
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    text = if (taskToEdit != null) "עריכת משימה" else "יצירת משימה חדשה",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color(0xFF1E3A8A),
-                    modifier = Modifier.padding(bottom = 20.dp)
-                )
+                item {
+                    Text(
+                        text = if (taskToEdit != null) "עריכת משימה" else "יצירת משימה חדשה",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF1E3A8A),
+                        modifier = Modifier.padding(bottom = 20.dp)
+                    )
 
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("כותרת המשימה", color = Color.DarkGray) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    singleLine = true,
-                    colors = customTextFieldColors
-                )
-                
-                Spacer(modifier = Modifier.height(12.dp))
-                
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("תיאור המשימה", color = Color.DarkGray) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(100.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    maxLines = 4,
-                    colors = customTextFieldColors
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-                
-                OutlinedTextField(
-                    value = assignedTo,
-                    onValueChange = { assignedTo = it },
-                    label = { Text("עובדים (הפרד בפסיק)", color = Color.DarkGray) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    singleLine = true,
-                    colors = customTextFieldColors
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                OutlinedCard(
-                    onClick = { showDatePicker = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.outlinedCardColors(containerColor = Color(0xFFF1F5F9))
-                ) {
-                    Row(
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("כותרת המשימה", color = Color.DarkGray) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        singleLine = true,
+                        colors = customTextFieldColors
+                    )
+                    
+                    Spacer(modifier = Modifier.height(12.dp))
+                    
+                    OutlinedTextField(
+                        value = description,
+                        onValueChange = { description = it },
+                        label = { Text("תיאור המשימה", color = Color.DarkGray) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = selectedDate?.let { "יעד: ${it.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))}" } ?: "לחץ לבחירת דד-ליין",
-                            color = selectedDate?.let { Color.Black } ?: Color.Gray,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp
-                        )
-                        Icon(imageVector = Icons.Default.DateRange, contentDescription = "תאריך", tint = Color(0xFF3B82F6))
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(24.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text("ביטול", color = Color.Gray, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Button(
-                        onClick = {
-                            if (title.isNotBlank() && description.isNotBlank()) {
-                                onSave(title, description, assignedTo, selectedDate)
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6)),
+                            .height(100.dp),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.padding(start = 8.dp)
+                        maxLines = 4,
+                        colors = customTextFieldColors
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    
+                    OutlinedTextField(
+                        value = category,
+                        onValueChange = { category = it },
+                        label = { Text("קטגוריה (לדוגמה: עבודה / בית)", color = Color.DarkGray) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        singleLine = true,
+                        colors = customTextFieldColors
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    
+                    if (isManager) {
+                        OutlinedTextField(
+                            value = assignedToText,
+                            onValueChange = { assignedToText = it },
+                            label = { Text("עובדים (הפרד בפסיק)", color = Color.DarkGray) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            singleLine = true,
+                            colors = customTextFieldColors
+                        )
+                    } else {
+                        // משתמש רגיל תמיד רואה שזה לעצמו
+                        OutlinedTextField(
+                            value = assignedToText,
+                            onValueChange = { },
+                            enabled = false,
+                            label = { Text("משויך ל", color = Color.DarkGray) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = customTextFieldColors
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    OutlinedCard(
+                        onClick = { showDatePicker = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.outlinedCardColors(containerColor = Color(0xFFF1F5F9))
                     ) {
-                        Text("שמור משימה", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = selectedDate?.let { "יעד: ${it.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))}" } ?: "לחץ לבחירת דד-ליין",
+                                color = selectedDate?.let { Color.Black } ?: Color.Gray,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                            Icon(imageVector = Icons.Default.DateRange, contentDescription = "תאריך", tint = Color(0xFF3B82F6))
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(24.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        TextButton(onClick = onDismiss) {
+                            Text("ביטול", color = Color.Gray, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = {
+                                if (title.isNotBlank() && description.isNotBlank()) {
+                                    val assignedList = assignedToText.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                                    onSave(title, description, assignedList, category, selectedDate)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.padding(start = 8.dp)
+                        ) {
+                            Text("שמור משימה", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
                     }
                 }
             }

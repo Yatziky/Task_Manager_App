@@ -150,8 +150,20 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                                                     .setDisplayName(fullName)
                                                     .build()
                                                 user?.updateProfile(profileUpdates)?.addOnCompleteListener {
-                                                    isLoading = false
-                                                    onLoginSuccess()
+                                                    // יצירת תיעוד במסד הנתונים כדי שמנהלים יוכלו לראות ולנהל משתמשים
+                                                    val userMap = mapOf(
+                                                        "uid" to user.uid,
+                                                        "email" to email,
+                                                        "name" to fullName,
+                                                        "isApproved" to true,
+                                                        "createdAt" to System.currentTimeMillis()
+                                                    )
+                                                    com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                                                        .collection("users").document(user.uid).set(userMap)
+                                                        .addOnCompleteListener {
+                                                            isLoading = false
+                                                            onLoginSuccess()
+                                                        }
                                                 }
                                             } else {
                                                 isLoading = false
@@ -161,10 +173,30 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                                 } else {
                                     auth.signInWithEmailAndPassword(email, password)
                                         .addOnCompleteListener { task ->
-                                            isLoading = false
                                             if (task.isSuccessful) {
-                                                onLoginSuccess()
+                                                val uid = task.result?.user?.uid
+                                                if (uid != null) {
+                                                    com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                                                        .collection("users").document(uid).get()
+                                                        .addOnSuccessListener { doc ->
+                                                            if (doc.exists() && doc.getBoolean("isApproved") == false) {
+                                                                auth.signOut()
+                                                                isLoading = false
+                                                                Toast.makeText(context, "הגישה נחסמה. מנהל המערכת השהה את המשתמש שלך.", Toast.LENGTH_LONG).show()
+                                                            } else {
+                                                                isLoading = false
+                                                                onLoginSuccess()
+                                                            }
+                                                        }.addOnFailureListener {
+                                                            isLoading = false
+                                                            onLoginSuccess() // fallback
+                                                        }
+                                                } else {
+                                                    isLoading = false
+                                                    onLoginSuccess()
+                                                }
                                             } else {
+                                                isLoading = false
                                                 Toast.makeText(context, "דוא\"ל או סיסמה שגויים", Toast.LENGTH_LONG).show()
                                             }
                                         }
