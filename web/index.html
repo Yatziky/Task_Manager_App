@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>מנהל משימות - צוות</title>
+    <link rel="stylesheet" href="style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,400,0,0" rel="stylesheet" />
+</head>
+<body>
+    <div class="container">
+        <!-- Auth Screen -->
+        <div id="authScreen" class="auth-container">
+            <div class="auth-card">
+                <h2>התחברות למערכת</h2>
+                <p>הכנס את פרטי המשתמש שלך (אותם פרטים מהאפליקציה)</p>
+                <form id="loginForm">
+                    <div class="input-group">
+                        <label>אימייל</label>
+                        <input type="email" id="emailInput" required autocomplete="email">
+                    </div>
+                    <div class="input-group">
+                        <label>סיסמה</label>
+                        <input type="password" id="passwordInput" required autocomplete="current-password">
+                    </div>
+                    <button type="submit" class="btn-primary" id="loginBtn">התחבר 🚀</button>
+                    <button type="button" class="btn-secondary" id="showRegisterBtn" style="margin-top: 10px;">צור משתמש חדש</button>
+                    <p id="loginError" class="error-text"></p>
+                </form>
+                <form id="registerForm" style="display: none;">
+                    <div class="input-group">
+                        <label>שם מלא</label>
+                        <input type="text" id="regNameInput" required>
+                    </div>
+                    <div class="input-group">
+                        <label>אימייל</label>
+                        <input type="email" id="regEmailInput" required autocomplete="email">
+                    </div>
+                    <div class="input-group">
+                        <label>סיסמה</label>
+                        <input type="password" id="regPasswordInput" required autocomplete="new-password">
+                    </div>
+                    <button type="submit" class="btn-primary" id="registerBtn">הרשם 📝</button>
+                    <button type="button" class="btn-secondary" id="showLoginBtn" style="margin-top: 10px;">חזור להתחברות</button>
+                    <p id="registerError" class="error-text"></p>
+                </form>
+            </div>
+        </div>
+
+        <!-- Dashboard Screen -->
+        <div id="dashboardScreen" style="display: none; position: relative;">
+            <header class="header">
+                <div style="display: flex; align-items: center; gap: 1.5rem;">
+                    <h1>המשימות שלנו 🚀</h1>
+                    <button id="logoutBtn" class="btn-secondary" title="התנתק"><span class="material-symbols-rounded">logout</span></button>
+                </div>
+                <div class="stats-bar">
+                    <div class="stat-pill" id="totalTasks">סך הכל: 0</div>
+                    <div class="stat-pill" id="urgentTasks" style="border-color: var(--urgent-red); color: var(--urgent-red);">דחופות: 0</div>
+                </div>
+            </header>
+
+            <div id="loader" class="loader-container" style="display: none;">
+                <div class="spinner"></div>
+            </div>
+
+            <div id="categoryTabs" class="category-tabs"></div>
+
+            <main id="tasksGrid" class="tasks-grid"></main>
+
+            <!-- Floating Action Button -->
+            <button id="fabAddTask" class="fab" title="הוסף משימה">
+                <span class="material-symbols-rounded">add</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Add/Edit Task Modal -->
+    <div id="taskModal" class="modal-overlay" style="display: none;">
+        <div class="modal-card">
+            <h2 id="modalTitle" style="margin-bottom: 1.5rem;">משימה חדשה</h2>
+            <form id="taskForm">
+                <input type="hidden" id="taskIdInput">
+                <div class="input-group">
+                    <label>כותרת המשימה</label>
+                    <input type="text" id="taskTitleInput" required>
+                </div>
+                <div class="input-group">
+                    <label>תיאור משימה</label>
+                    <textarea id="taskDescInput" rows="3"></textarea>
+                </div>
+                <div class="input-group">
+                    <label>קטגוריה</label>
+                    <input type="text" id="taskCategoryInput" placeholder="לדוגמה: עבודה, כללי">
+                </div>
+                <div class="input-group">
+                    <label>עובדים משויכים (הפרד בפסיק)</label>
+                    <input type="text" id="taskAssignedInput">
+                </div>
+                <div class="input-group">
+                    <label>תאריך יעד</label>
+                    <input type="date" id="taskDeadlineInput">
+                </div>
+                <div class="input-group" style="display: flex; align-items: center; gap: 0.5rem; flex-direction: row;">
+                    <input type="checkbox" id="taskPrivateInput" style="width: auto;">
+                    <label for="taskPrivateInput" style="margin-bottom: 0;">משימה פרטית (גלויה רק לי)</label>
+                </div>
+                <div style="display: flex; gap: 1rem; margin-top: 2rem;">
+                    <button type="submit" class="btn-primary">שמור משימה</button>
+                    <button type="button" class="btn-secondary" id="closeModalBtn" style="flex: 1; justify-content: center;">ביטול</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Firebase App Logic -->
+    <script type="module" src="app.js"></script>
+</body>
+</html>

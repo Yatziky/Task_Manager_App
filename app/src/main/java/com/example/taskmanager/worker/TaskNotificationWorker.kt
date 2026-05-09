@@ -7,18 +7,50 @@ import com.example.taskmanager.ui.screens.sendLocalNotification
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.tasks.await
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.temporal.ChronoUnit
+import java.util.concurrent.TimeUnit
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.ExistingWorkPolicy
 
 class TaskNotificationWorker(
     appContext: Context,
     workerParams: WorkerParameters
 ) : CoroutineWorker(appContext, workerParams) {
 
+    companion object {
+        fun scheduleNext(context: Context) {
+            val now = LocalDateTime.now()
+            var nextRun = now.withHour(8).withMinute(30).withSecond(0).withNano(0)
+            
+            if (now.isAfter(nextRun) || now.isEqual(nextRun)) {
+                nextRun = nextRun.plusDays(1)
+            }
+            
+            val delayMillis = ChronoUnit.MILLIS.between(now, nextRun)
+            
+            val request = OneTimeWorkRequestBuilder<TaskNotificationWorker>()
+                .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
+                .build()
+                
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                "DailyTaskCheck",
+                ExistingWorkPolicy.REPLACE,
+                request
+            )
+        }
+    }
+
     override suspend fun doWork(): Result {
-        val currentHour = java.time.LocalTime.now().hour
-        if (currentHour >= 21 || currentHour < 7) {
-            // לא נריץ סריקות ולא נצפצף בשעות הלילה כדי לא להעיר את העובדים
-            return Result.success()
+        // תמיד מתזמן מחדש למחר בשעה 8:30
+        scheduleNext(applicationContext)
+
+        val todayOfWeek = LocalDateTime.now().dayOfWeek
+        if (todayOfWeek == DayOfWeek.FRIDAY || todayOfWeek == DayOfWeek.SATURDAY) {
+            return Result.success() // לא מתריעים בסופ"ש
         }
 
         val auth = FirebaseAuth.getInstance()
@@ -27,7 +59,8 @@ class TaskNotificationWorker(
         
         try {
             val db = FirebaseFirestore.getInstance()
-            val snapshot = db.collection("tasks").whereArrayContains("assignedTo", userName).get().await()
+            // מביאים את כל המשימות כי אי אפשר לעשות OR פשוט בפיירבייס בשביל "כולם" ומשימות פרטיות
+            val snapshot = db.collection("tasks").get().await()
             
             val prefs = applicationContext.getSharedPreferences("task_prefs", Context.MODE_PRIVATE)
             val seenTasks = prefs.getStringSet("seen_tasks", mutableSetOf()) ?: mutableSetOf()
@@ -40,9 +73,21 @@ class TaskNotificationWorker(
             val tomorrow = today.plusDays(1)
 
             for (document in snapshot.documents) {
+                val assignedTo = (document.get("assignedTo") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                val createdBy = document.getString("createdBy") ?: ""
+                val isPrivate = document.getBoolean("isPrivate") ?: false
+                
+                // בדיקה אם המשימה שייכת אלי
+                val isRelevantForMe = if (isPrivate) {
+                    createdBy == userName
+                } else {
+                    assignedTo.contains(userName) || assignedTo.contains("כולם") || createdBy == userName
+                }
+                
+                if (!isRelevantForMe) continue
+
                 newSeenTasks.add(document.id)
                 val isNew = !seenTasks.contains(document.id)
-                val createdBy = document.getString("createdBy") ?: ""
                 
                 if (isNew && createdBy != userName) {
                     newTasksCount++

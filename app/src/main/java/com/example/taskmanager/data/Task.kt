@@ -15,7 +15,8 @@ data class Task(
     val deadline: LocalDate? = null,
     val createdBy: String = "",
     val isUrgent: Boolean = false,
-    val category: String = "עבודה"
+    val category: String = "עבודה",
+    val isPrivate: Boolean = false
 ) {
     fun toMap(): Map<String, Any?> {
         return mapOf(
@@ -27,7 +28,8 @@ data class Task(
             "deadline" to deadline?.toEpochDay(),
             "createdBy" to createdBy,
             "isUrgent" to isUrgent,
-            "category" to category
+            "category" to category,
+            "isPrivate" to isPrivate
         )
     }
 
@@ -42,7 +44,8 @@ data class Task(
                 deadline = (map["deadline"] as? Number)?.toLong()?.let { LocalDate.ofEpochDay(it) },
                 createdBy = map["createdBy"] as? String ?: "",
                 isUrgent = map["isUrgent"] as? Boolean ?: false,
-                category = map["category"] as? String ?: "עבודה"
+                category = map["category"] as? String ?: "עבודה",
+                isPrivate = map["isPrivate"] as? Boolean ?: false
             )
         }
     }

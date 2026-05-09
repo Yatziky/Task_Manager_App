@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -173,7 +174,13 @@ fun DashboardScreen(onLogout: () -> Unit) {
     }
 
     // סינון המשימות למשתמש הנוכחי
-    val filteredTasks = if (isManager) tasks else tasks.filter { it.assignedTo.contains(currentUserName) || it.createdBy == currentUserName }
+    val filteredTasks = tasks.filter { task ->
+        if (task.isPrivate) {
+            task.createdBy == currentUserName
+        } else {
+            isManager || task.assignedTo.contains(currentUserName) || task.assignedTo.contains("כולם") || task.createdBy == currentUserName
+        }
+    }
     
     // קטגוריות
     val allCategories = listOf("הכל") + filteredTasks.map { it.category.ifBlank { "כללי" } }.distinct().sorted()
@@ -412,7 +419,7 @@ fun DashboardScreen(onLogout: () -> Unit) {
                 var employeesList by remember { mutableStateOf<List<Employee>>(emptyList()) }
                 
                 LaunchedEffect(Unit) {
-                    db.collection("users").whereEqualTo("isApproved", true).addSnapshotListener { snaps, _ ->
+                    db.collection("users").addSnapshotListener { snaps, _ ->
                         if (snaps != null) {
                             employeesList = snaps.documents.map {
                                 Employee(it.id, it.getString("name") ?: "(ללא שם)", it.getString("email") ?: "")
@@ -444,11 +451,11 @@ fun DashboardScreen(onLogout: () -> Unit) {
                                         if (emp.uid != auth.currentUser?.uid) {
                                             IconButton(
                                                 onClick = {
-                                                    db.collection("users").document(emp.uid).update("isApproved", false)
-                                                    Toast.makeText(context, "העובד נחסם בהצלחה!", Toast.LENGTH_SHORT).show()
+                                                    db.collection("users").document(emp.uid).delete()
+                                                    Toast.makeText(context, "החשבון נמחק בהצלחה!", Toast.LENGTH_SHORT).show()
                                                 }
                                             ) {
-                                                Icon(Icons.Default.Delete, contentDescription = "חסימת עובד", tint = Color.Red)
+                                                Icon(Icons.Default.Delete, contentDescription = "מחיקת חשבון", tint = Color.Red)
                                             }
                                         }
                                     }
@@ -494,7 +501,7 @@ fun DashboardScreen(onLogout: () -> Unit) {
                         showAddDialog = false
                         taskToEdit = null
                     },
-                    onSave = { title, desc, assignedTo, category, deadline ->
+                    onSave = { title, desc, assignedTo, category, deadline, isPrivate ->
                         val finalId = taskToEdit?.id ?: UUID.randomUUID().toString()
                         
                         val newTask = Task(
@@ -506,7 +513,8 @@ fun DashboardScreen(onLogout: () -> Unit) {
                             createdBy = currentUserName,
                             deadline = deadline,
                             isUrgent = taskToEdit?.isUrgent ?: false,
-                            status = taskToEdit?.status ?: TaskStatus.NOT_STARTED
+                            status = taskToEdit?.status ?: TaskStatus.NOT_STARTED,
+                            isPrivate = isPrivate
                         )
                         
                         db.collection("tasks").document(finalId).set(newTask.toMap())
@@ -547,13 +555,24 @@ fun TaskCard(
                 verticalAlignment = Alignment.Top
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = task.title,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 19.sp,
-                        color = Color(0xFF0F172A),
-                        textAlign = TextAlign.Start
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = task.title,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 19.sp,
+                            color = Color(0xFF0F172A),
+                            textAlign = TextAlign.Start
+                        )
+                        if (task.isPrivate) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Default.VisibilityOff,
+                                contentDescription = "משימה פרטית",
+                                tint = Color.Gray,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(6.dp))
                     
                     StatusBadge(status = task.status, onClick = onStatusToggle)
@@ -670,7 +689,7 @@ fun AddTaskDialog(
     isManager: Boolean,
     currentUserName: String,
     onDismiss: () -> Unit, 
-    onSave: (title: String, desc: String, assignedTo: List<String>, category: String, deadline: LocalDate?) -> Unit
+    onSave: (title: String, desc: String, assignedTo: List<String>, category: String, deadline: LocalDate?, isPrivate: Boolean) -> Unit
 ) {
     var title by remember { mutableStateOf(taskToEdit?.title ?: "") }
     var description by remember { mutableStateOf(taskToEdit?.description ?: "") }
@@ -678,6 +697,7 @@ fun AddTaskDialog(
     // שינוי בחירת הקטגוריה המוגדרת מראש לאפס
     var category by remember { mutableStateOf(taskToEdit?.category?.let { if(it=="כללי") "" else it } ?: "") }
     var selectedDate by remember { mutableStateOf<LocalDate?>(taskToEdit?.deadline) }
+    var isPrivateTask by remember { mutableStateOf(taskToEdit?.isPrivate ?: false) }
     var showDatePicker by remember { mutableStateOf(false) }
 
     val customTextFieldColors = OutlinedTextFieldDefaults.colors(
@@ -821,6 +841,23 @@ fun AddTaskDialog(
                         }
                     }
 
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = isPrivateTask,
+                            onCheckedChange = { isPrivateTask = it },
+                            colors = CheckboxDefaults.colors(checkedColor = Color(0xFF3B82F6))
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(imageVector = Icons.Default.VisibilityOff, contentDescription = "פרטי", tint = Color.Gray)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("משימה פרטית (גלויה רק לי)", color = Color.DarkGray, fontWeight = FontWeight.Medium)
+                    }
+
                     Spacer(modifier = Modifier.height(24.dp))
 
                     Row(
@@ -834,7 +871,7 @@ fun AddTaskDialog(
                             onClick = {
                                 if (title.isNotBlank() && description.isNotBlank()) {
                                     val assignedList = assignedToText.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                                    onSave(title, description, assignedList, category, selectedDate)
+                                    onSave(title, description, assignedList, category, selectedDate, isPrivateTask)
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6)),
